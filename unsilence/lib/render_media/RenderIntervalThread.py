@@ -46,24 +46,28 @@ class RenderIntervalThread(threading.Thread):
                 task: SimpleNamespace = self.task_queue.get()
                 self.thread_lock.release()
 
-                completed = self.__render_interval(
-                    task.interval_output_file,
-                    task.interval,
-                    drop_corrupted_intervals=self.__render_options.drop_corrupted_intervals,
-                    minimum_interval_duration=self.__render_options.minimum_interval_duration
-                )
-
-                if completed and self.__render_options.check_intervals:
-                    probe_output = subprocess.run(
-                        [
-                            "ffprobe",
-                            "-loglevel", "quiet",
-                            f"{task.interval_output_file}"
-                        ],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.STDOUT
+                try:
+                    completed = self.__render_interval(
+                        task.interval_output_file,
+                        task.interval,
+                        drop_corrupted_intervals=self.__render_options.drop_corrupted_intervals,
+                        minimum_interval_duration=self.__render_options.minimum_interval_duration
                     )
-                    completed = probe_output.returncode == 0
+
+                    if completed and self.__render_options.check_intervals:
+                        probe_output = subprocess.run(
+                            [
+                                "ffprobe",
+                                "-loglevel", "quiet",
+                                f"{task.interval_output_file}"
+                            ],
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.STDOUT
+                        )
+                        completed = probe_output.returncode == 0
+                except Exception as e:
+                    print(f"Thread {self.thread_id} failed on task {task.task_id}: {e}")
+                    completed = False
 
                 if self.__on_task_completed is not None:
                     self.__on_task_completed(task, not completed)
@@ -96,21 +100,28 @@ class RenderIntervalThread(threading.Thread):
             stderr=subprocess.STDOUT,
         )
 
-        if "Conversion failed!" in str(console_output.stdout).splitlines()[-1]:
-            if drop_corrupted_intervals:
-                return False
-            if apply_filter:
-                self.__render_interval(
-                    interval_output_file,
-                    interval,
-                    apply_filter=False,
-                    drop_corrupted_intervals=drop_corrupted_intervals,
-                    minimum_interval_duration=minimum_interval_duration
-                )
-            else:
-                raise IOError(f"Input file is corrupted between {interval.start} and {interval.end} (in seconds)")
+        output_str = console_output.stdout.decode('utf-8', errors='replace')
 
-        if "Error initializing complex filter" in str(console_output.stdout):
+        if console_output.returncode != 0:
+            if "Conversion failed!" in output_str:
+                if drop_corrupted_intervals:
+                    return False
+                if apply_filter:
+                    return self.__render_interval(
+                        interval_output_file,
+                        interval,
+                        apply_filter=False,
+                        drop_corrupted_intervals=drop_corrupted_intervals,
+                        minimum_interval_duration=minimum_interval_duration
+                    )
+                else:
+                    raise IOError(f"Input file is corrupted between {interval.start} and {interval.end} (in seconds)")
+            
+            print(f"FFmpeg Error during interval rendering: {command}")
+            print(output_str)
+            raise RuntimeError(f"FFmpeg failed with return code {console_output.returncode}")
+
+        if "Error initializing complex filter" in output_str:
             raise ValueError("Invalid render options")
 
         return True

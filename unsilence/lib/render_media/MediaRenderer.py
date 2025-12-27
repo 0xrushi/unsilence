@@ -174,8 +174,16 @@ class MediaRenderer:
         )
 
         current_file = 0
+        output_log = []
         for line in console_output.stdout:
+            output_log.append(line)
             if "Auto-inserting" in line:
                 if update_concat_progress is not None:
                     current_file += 1
                     update_concat_progress(current_file, total_files)
+        
+        console_output.wait()
+        if console_output.returncode != 0:
+            print("FFMPEG Error during concatenation:")
+            print("".join(output_log))
+            raise RuntimeError("FFmpeg concatenation failed")
